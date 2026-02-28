@@ -11,21 +11,50 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 
 from pathlib import Path
+import os
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Load environment variables from .env file (development only)
+# Requires explicit opt-in to prevent production misconfiguration
+# Set LOAD_DOTENV=true in your shell/environment to enable (for development)
+# Production should never set this and should use proper environment variables
+if os.getenv('LOAD_DOTENV', '').lower() in ('true', '1', 'yes'):
+    env_file = BASE_DIR / '.env'
+    if env_file.exists():
+        load_dotenv(env_file)
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-2=-r!*az#^hb_hhlm5&e^gz1d$vu-s*(p)3dc_k7q!_yk*x%$3'
-
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Parse DEBUG with case-insensitive boolean handling (supports: True/true/TRUE/1/yes/YES)
+# Defaults to False for security - set DEBUG=True in .env for local development
+DEBUG = os.getenv('DEBUG', 'False').lower() in ('true', '1', 'yes')
 
-ALLOWED_HOSTS = []
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = os.getenv('SECRET_KEY')
+if not SECRET_KEY:
+    # Provide fallback for development/testing when DEBUG is not explicitly False
+    # This allows manage.py commands to work in fresh dev/test/CI environments
+    if DEBUG or os.getenv('DEBUG') is None:
+        # Safe fallback for local dev/testing
+        # This key is public and should NEVER be used in production
+        SECRET_KEY = 'django-insecure-dev-key-for-local-testing-only-change-in-production'
+    else:
+        # In production (DEBUG explicitly set to False), require SECRET_KEY
+        raise ValueError(
+            "SECRET_KEY environment variable is required in production. "
+            "Set it in your environment (not .env file)."
+        )
+
+# ALLOWED_HOSTS configuration with production safety
+# Strip whitespace from each host to handle "example.com, www.example.com" format correctly
+ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', '').split(',') if host.strip()] if os.getenv('ALLOWED_HOSTS') else []
+if not DEBUG and not ALLOWED_HOSTS:
+    raise ValueError("ALLOWED_HOSTS must be set in production. Set it in your environment as a comma-separated list.")
 
 AUTHENTICATION_BACKENDS = [
     'django.contrib.auth.backends.ModelBackend',
@@ -135,3 +164,57 @@ STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 LOGIN_REDIRECT_URL = 'dashboard'
+
+# Django Allauth settings
+# For development: disable email verification and use console backend
+# For production: configure proper SMTP settings and enable verification
+if DEBUG:
+    ACCOUNT_EMAIL_VERIFICATION = 'none'
+    ACCOUNT_EMAIL_REQUIRED = False
+    EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+else:
+    # Production: 'optional' allows access but encourages verification
+    # For stricter security, consider changing to 'mandatory' to require
+    # email verification before wallet access. This is a policy decision.
+    ACCOUNT_EMAIL_VERIFICATION = 'optional'
+    ACCOUNT_EMAIL_REQUIRED = True
+
+# Stellar Network Configuration
+STELLAR_HORIZON_URL = os.getenv('STELLAR_HORIZON_URL', 'https://horizon-testnet.stellar.org')
+STELLAR_FRIENDBOT_URL = os.getenv('STELLAR_FRIENDBOT_URL', 'https://friendbot.stellar.org')
+# Enable friendbot for testnet only (use network passphrase for reliable detection)
+STELLAR_USE_FRIENDBOT = os.getenv('STELLAR_USE_FRIENDBOT', '').lower() in ('true', '1', 'yes')
+
+# Derive network passphrase from Horizon URL if not explicitly set
+# This prevents silent mismatches between mainnet Horizon and testnet passphrase
+if 'STELLAR_NETWORK_PASSPHRASE' in os.environ:
+    STELLAR_NETWORK_PASSPHRASE = os.getenv('STELLAR_NETWORK_PASSPHRASE')
+else:
+    # Extract hostname from URL for strict matching
+    from urllib.parse import urlparse
+    horizon_hostname = urlparse(STELLAR_HORIZON_URL).hostname or ''
+
+    # Map known official Horizon hostnames to their network passphrases
+    # Use exact hostname matching to avoid misclassification
+    if horizon_hostname == 'horizon-testnet.stellar.org':
+        STELLAR_NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015'
+    elif horizon_hostname == 'horizon.stellar.org':
+        STELLAR_NETWORK_PASSPHRASE = 'Public Global Stellar Network ; September 2015'
+        # Warn if using mainnet without explicit configuration
+        if DEBUG:
+            import sys
+            print(
+                "WARNING: Auto-detected mainnet from Horizon URL. "
+                "Set STELLAR_NETWORK_PASSPHRASE explicitly for production.",
+                file=sys.stderr
+            )
+    else:
+        # Unknown Horizon URL - require explicit passphrase
+        raise ValueError(
+            f"Cannot determine network passphrase from Horizon URL: {STELLAR_HORIZON_URL} (hostname: {horizon_hostname}). "
+            "Please set STELLAR_NETWORK_PASSPHRASE explicitly in your .env file."
+        )
+
+# Auto-enable friendbot for testnet if not explicitly configured
+if not os.getenv('STELLAR_USE_FRIENDBOT'):
+    STELLAR_USE_FRIENDBOT = (STELLAR_NETWORK_PASSPHRASE == 'Test SDF Network ; September 2015')

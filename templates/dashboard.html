@@ -3,6 +3,19 @@
 <main
   class="container mx-auto py-8 font-[orbitron] z-10 backdrop-blur mt-16 rounded-xl border border-[#FFE7A3]"
 >
+  <!-- Display Django messages (e.g., friendbot errors) -->
+  {% if messages %}
+  <div class="mb-4">
+    {% for message in messages %}
+    <div class="alert {% if message.tags %}alert-{{ message.tags }}{% else %}alert-info{% endif %} shadow-lg">
+      <div>
+        <span>{{ message }}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
   <section class="text-center">
     <h2 class="text-4xl font-bold mb-4">Dashboard</h2>
     {% if wallet_exists %}
@@ -18,6 +31,10 @@
       Receive Tokens
     </button>
 
+    <button class="btn btn-neutral" onclick="loadTransactionHistory()">
+      View Transaction History
+    </button>
+
     {% else %}
     <p class="text-lg mb-2">You don't have a wallet yet.</p>
     <button class="btn btn-primary" onclick="createWalletModal.showModal()">
@@ -30,12 +47,15 @@
 <!-- Create Wallet Modal -->
 <dialog id="createWalletModal" class="modal">
   <div class="modal-box">
+    <form method="dialog">
+      <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+    </form>
     <div class="modal-header">
       <h3 class="text-lg font-semibold">Create Wallet</h3>
     </div>
     <div class="modal-body">
       <!-- Form to create a wallet with password -->
-      <form method="POST" action="{% url 'create_wallet' %}">
+      <form method="POST" action="{% url 'create_wallet' %}" onsubmit="handleCreateWallet(event)">
         {% csrf_token %}
         <div class="form-control">
           <label class="label">
@@ -44,14 +64,15 @@
           <input
             type="password"
             name="password"
+            id="walletPassword"
             placeholder="Create your transaction password"
             class="input input-bordered"
             required
           />
         </div>
         <div class="modal-footer flex justify-center my-2">
-          <button type="submit" class="btn btn-primary bg-white">
-            Create Wallet
+          <button type="submit" class="btn btn-primary bg-white" id="createWalletBtn">
+            <span class="create_wallet_text">Create Wallet</span>
           </button>
         </div>
       </form>
@@ -65,6 +86,9 @@
 <!-- Send Tokens Modal -->
 <dialog id="sendModal" class="modal">
   <div class="modal-box border border-2 border-neutral">
+    <form method="dialog">
+      <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+    </form>
     <div class="modal-header">
       <h3 class="text-lg font-semibold">Send Tokens</h3>
     </div>
@@ -106,6 +130,18 @@
           required
         />
       </div>
+      <div class="form-control">
+        <label class="label">
+          <span class="label-text">Memo (Optional)</span>
+        </label>
+        <input
+          type="text"
+          id="memo"
+          placeholder="Add a note to this transaction"
+          class="input input-bordered"
+          maxlength="28"
+        />
+      </div>
       <div class="modal-footer flex justify-center my-2">
         <button
           onclick="sendTokens()"
@@ -124,6 +160,9 @@
 
 <dialog id="receiveModal" class="modal">
   <div class="modal-box border border-2 border-neutral">
+    <form method="dialog">
+      <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+    </form>
     <div class="modal-header">
       <h3 class="text-lg font-semibold">Receive Tokens</h3>
     </div>
@@ -150,13 +189,52 @@
   </form>
 </dialog>
 
+<dialog id="historyModal" class="modal">
+  <div class="modal-box w-11/12 max-w-5xl border border-2 border-neutral">
+    <form method="dialog">
+      <button class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+    </form>
+    <div class="modal-header">
+      <h3 class="text-lg font-semibold">Transaction History</h3>
+    </div>
+    <div class="modal-body">
+      <div id="transactionList" class="overflow-x-auto">
+        <div class="loading loading-spinner loading-lg"></div>
+      </div>
+    </div>
+  </div>
+  <form method="dialog" class="modal-backdrop">
+    <button>close</button>
+  </form>
+</dialog>
+
 <script>
+  function handleCreateWallet(event) {
+    const btn = document.getElementById("createWalletBtn");
+    const btnText = document.querySelector(".create_wallet_text");
+    const passwordInput = document.getElementById("walletPassword");
+
+    // Validate password is not empty
+    if (!passwordInput.value) {
+      return true; // Let browser handle required validation
+    }
+
+    // Disable button and show loading state
+    btn.disabled = true;
+    btnText.textContent = "Creating Wallet...";
+    btnText.classList.add("loading", "loading-spinner", "loading-sm");
+
+    // Allow form submission to proceed
+    return true;
+  }
+
   function sendTokens() {
     const recipient = document.getElementById("recipient").value;
     const amount = document.getElementById("amount").value;
     const transactionPassword = document.getElementById(
       "transactionPassword"
     ).value;
+    const memo = document.getElementById("memo").value;
     const send_btn = document.getElementById("send_btn");
     const send_btn_text = document.querySelector(".send_btn_text");
 
@@ -167,6 +245,7 @@
       recipient: recipient,
       amount: amount,
       transaction_password: transactionPassword,
+      memo: memo,
     };
 
     fetch("{% url 'send_tokens' %}", {
@@ -178,10 +257,21 @@
       body: JSON.stringify(data),
     })
       .then((response) => {
-        if (!response.ok) {
-          throw new Error("Network response was not ok");
+        // Check content-type before parsing to handle auth redirects/HTML errors
+        const contentType = response.headers.get("content-type");
+        if (!contentType || !contentType.includes("application/json")) {
+          // Non-JSON response (likely auth redirect or error page)
+          throw new Error("Session may have expired. Please refresh the page and try again.");
         }
-        return response.json();
+
+        // Parse JSON regardless of status code to get error message
+        return response.json().then((data) => {
+          if (!response.ok) {
+            // Throw error with specific message from backend
+            throw new Error(data.error || "Transaction failed");
+          }
+          return data;
+        });
       })
       .then((data) => {
         if (data["status"] == "success") {
@@ -206,7 +296,170 @@
         }, 1000);
       })
       .catch((error) => {
-        console.error("There was a problem with the fetch operation:", error);
+        console.error("Transaction error:", error);
+
+        // Display specific error message from backend
+        const errorMessage = error.message || "Error sending tokens. Please check the details.";
+
+        Toastify({
+          text: errorMessage,
+          duration: 5000,  // Longer duration for error messages
+          close: true,
+          gravity: "top",
+          position: "center",
+          stopOnFocus: true,
+          style: {
+            background: "linear-gradient(to right, #ff5f6d, #ffc371)",
+          },
+        }).showToast();
+        send_btn.disabled = false;
+        send_btn_text.classList.remove("loading");
+      });
+  }
+
+  function loadTransactionHistory() {
+    const historyModal = document.getElementById("historyModal");
+    historyModal.showModal();
+
+    // Get explorer network from template context (testnet or public)
+    // Use escapejs to prevent JS injection if setting contains quotes/special chars
+    const explorerNetwork = "{{ explorer_network|default:'testnet'|escapejs }}";
+
+    // Use Django URL resolver to handle URL prefix changes
+    fetch("{% url 'transaction_history' %}", {
+      method: "GET",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": "{{ csrf_token }}",
+      },
+    })
+      .then((response) => {
+        // Check content-type before parsing to handle auth redirects/HTML errors
+        const contentType = response.headers.get("content-type");
+        if (!contentType || !contentType.includes("application/json")) {
+          // Non-JSON response (likely auth redirect or error page)
+          throw new Error("Session may have expired. Please refresh the page and try again.");
+        }
+
+        // Check for HTTP errors before parsing JSON
+        return response.json().then((data) => {
+          if (!response.ok) {
+            // Server returned an error (4xx or 5xx)
+            throw new Error(data.error || 'Failed to load transaction history');
+          }
+          return data;
+        });
+      })
+      .then((data) => {
+        const listContainer = document.getElementById("transactionList");
+
+        if (data.transactions && data.transactions.length > 0) {
+          // Build table using DOM APIs to prevent XSS
+          const table = document.createElement('table');
+          table.className = 'table table-zebra w-full';
+
+          // Create thead
+          const thead = document.createElement('thead');
+          const headerRow = document.createElement('tr');
+          ['Type', 'Amount', 'Asset', 'From', 'To', 'Date', 'Hash'].forEach(headerText => {
+            const th = document.createElement('th');
+            th.textContent = headerText;
+            headerRow.appendChild(th);
+          });
+          thead.appendChild(headerRow);
+          table.appendChild(thead);
+
+          // Create tbody
+          const tbody = document.createElement('tbody');
+          data.transactions.forEach((tx) => {
+            const row = document.createElement('tr');
+
+            // Type
+            const typeCell = document.createElement('td');
+            const typeBadge = document.createElement('span');
+            typeBadge.className = 'badge badge-primary';
+            typeBadge.textContent = tx.type || 'unknown';
+            typeCell.appendChild(typeBadge);
+            row.appendChild(typeCell);
+
+            // Amount (preserve full 7-decimal precision for XLM)
+            const amountCell = document.createElement('td');
+            // Work directly with the string to preserve exact precision
+            const amountStr = tx.amount || '0';
+            // Handle 'N/A' for account merges and other special cases
+            if (amountStr === 'N/A') {
+              amountCell.textContent = 'N/A';
+            } else {
+              // Trim trailing zeros after decimal point for cleaner display
+              const amount = amountStr.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+              amountCell.textContent = amount;
+            }
+            row.appendChild(amountCell);
+
+            // Asset type
+            const assetCell = document.createElement('td');
+            const assetType = tx.asset_type === 'native' ? 'XLM' : (tx.asset_code || 'unknown');
+            assetCell.textContent = assetType;
+            row.appendChild(assetCell);
+
+            // From
+            const fromCell = document.createElement('td');
+            fromCell.textContent = tx.from ? tx.from.substring(0, 8) + '...' : 'N/A';
+            row.appendChild(fromCell);
+
+            // To
+            const toCell = document.createElement('td');
+            toCell.textContent = tx.to ? tx.to.substring(0, 8) + '...' : 'N/A';
+            row.appendChild(toCell);
+
+            // Date (with fallback for invalid timestamps)
+            const dateCell = document.createElement('td');
+            const parsedDate = new Date(tx.created_at);
+            if (isNaN(parsedDate.getTime())) {
+              // Invalid date
+              dateCell.textContent = 'N/A';
+            } else {
+              dateCell.textContent = parsedDate.toLocaleString();
+            }
+            row.appendChild(dateCell);
+
+            // Hash (link) - use dynamic network from template context
+            const hashCell = document.createElement('td');
+            const hashLink = document.createElement('a');
+            hashLink.href = 'https://stellar.expert/explorer/' + explorerNetwork + '/tx/' + encodeURIComponent(tx.transaction_hash || '');
+            hashLink.target = '_blank';
+            hashLink.rel = 'noopener noreferrer';
+            hashLink.className = 'link link-primary';
+            hashLink.textContent = tx.transaction_hash ? tx.transaction_hash.substring(0, 8) + '...' : 'N/A';
+            hashCell.appendChild(hashLink);
+            row.appendChild(hashCell);
+
+            tbody.appendChild(row);
+          });
+
+          table.appendChild(tbody);
+          listContainer.innerHTML = '';
+          listContainer.appendChild(table);
+        } else {
+          const noDataMsg = document.createElement('p');
+          noDataMsg.className = 'text-center';
+          noDataMsg.textContent = 'No transactions found.';
+          listContainer.innerHTML = '';
+          listContainer.appendChild(noDataMsg);
+        }
+      })
+      .catch((error) => {
+        console.error("Error fetching transaction history:", error);
+
+        // Display specific error message from backend
+        const errorMessage = error.message || 'Error loading transactions.';
+        const errorP = document.createElement('p');
+        errorP.className = 'text-center text-error';
+        errorP.textContent = errorMessage;
+
+        const listContainer = document.getElementById("transactionList");
+        listContainer.innerHTML = '';
+        listContainer.appendChild(errorP);
       });
   }
 </script>
